@@ -13,8 +13,12 @@ categories = ["science::geo", "algorithms"]
 exclude = ["data-src/*"]
 
 [features]
-default = ["bundled-network"]
+default = ["bundled-network", "bundled-coast", "bundled-ports"]
 # Compiles the 20 km Eurostat MARNET network into the library (580 KB, EUPL-1.2, see data/README.md).
 bundled-network = []
+# Compiles in the coast points used to straighten open-sea legs (311 KB, Natural Earth, public domain).
+bundled-coast = []
+# Compiles in the NGA World Port Index port list (178 KB, public domain).
+bundled-ports = []
 
 [dependencies]

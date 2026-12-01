@@ -141,6 +141,212 @@ impl Route {
     pub fn waypoints(&self, tolerance_nm: f64) -> Vec<Position> {
         simplify(&self.points, tolerance_nm.max(0.0))
     }
+
+    /// The same route with its open-sea parts straightened.
+    ///
+    /// The lanes of the network bend where a ship in open water would steam a
+    /// straight (great-circle) line. This replaces a run of lane points by one
+    /// leg wherever that leg keeps at least `margin_nm` from every coast point
+    /// in `coast`. Near land, in straits and in canals nothing is changed.
+    ///
+    /// The coast file knows the coastlines of a 1:50,000,000 map. Small
+    /// islands, reefs and shoals are not in it: a straightened leg can pass
+    /// over one. Check every leg on the chart.
+    pub fn straightened(&self, coast: &Coast, margin_nm: f64) -> Route {
+        let p = &self.points;
+        if p.len() < 3 {
+            return self.clone();
+        }
+        let mut out = vec![p[0]];
+        let mut i = 0;
+        while i < p.len() - 1 {
+            let mut j = i + 1;
+            while j + 1 < p.len() && coast.clear(p[i], p[j + 1], margin_nm) {
+                j += 1;
+            }
+            out.push(p[j]);
+            i = j;
+        }
+        Route { distance_nm: path_length_nm(&out), points: out, ..self.clone() }
+    }
+}
+
+/// Coast points for [`Route::straightened`], from the Natural Earth 1:50m land
+/// polygons (public domain), one point at least every 3 nautical miles.
+pub struct Coast {
+    cells: HashMap<(i16, i16), Vec<(u8, u8)>>,
+}
+
+impl Coast {
+    /// The coast compiled into the library (311 KB).
+    #[cfg(feature = "bundled-coast")]
+    pub fn bundled() -> Self {
+        Self::from_bytes(include_bytes!("../data/coast.scp")).expect("the bundled coast is valid")
+    }
+
+    /// Reads the SCP1 format (see `tools/convert_coast.py`).
+    pub fn from_bytes(d: &[u8]) -> Result<Self, RouteError> {
+        if d.len() < 8 || &d[..4] != b"SCP1" {
+            return Err(RouteError::BadNetwork("not an SCP1 coast file"));
+        }
+        let n = u32::from_le_bytes([d[4], d[5], d[6], d[7]]) as usize;
+        let mut at = 8;
+        let mut cells = HashMap::with_capacity(n);
+        for _ in 0..n {
+            let h = d.get(at..at + 6).ok_or(RouteError::BadNetwork("coast file ends early"))?;
+            let (lat, lon, count) = (i16::from_le_bytes([h[0], h[1]]), i16::from_le_bytes([h[2], h[3]]), u16::from_le_bytes([h[4], h[5]]) as usize);
+            at += 6;
+            let body = d.get(at..at + 2 * count).ok_or(RouteError::BadNetwork("coast file ends early"))?;
+            at += 2 * count;
+            cells.insert((lat, lon), body.chunks_exact(2).map(|c| (c[0], c[1])).collect());
+        }
+        if at != d.len() {
+            return Err(RouteError::BadNetwork("extra bytes in the coast file"));
+        }
+        Ok(Self { cells })
+    }
+
+    /// Distance from `p` to the nearest coast point, if one lies within `within_nm`.
+    pub fn nearest_nm(&self, p: Position, within_nm: f64) -> Option<f64> {
+        let dlat = within_nm / 60.0;
+        let dlon = dlat / p.lat.to_radians().cos().abs().max(0.05);
+        let mut best: Option<f64> = None;
+        let (lat0, lat1) = ((p.lat - dlat).floor() as i32, (p.lat + dlat).floor() as i32);
+        let (lon0, lon1) = ((p.lon - dlon).floor() as i32, (p.lon + dlon).floor() as i32);
+        if lon1 - lon0 >= 360 {
+            return self.scan_band(p, lat0, lat1, within_nm);
+        }
+        for cy in lat0..=lat1 {
+            for cx in lon0..=lon1 {
+                let wx = (cx + 180).rem_euclid(360) - 180;
+                if let Some(pts) = self.cells.get(&(cy as i16, wx as i16)) {
+                    for (x, y) in pts {
+                        let q = Position::new(cy as f64 + (*y as f64 + 0.5) / 256.0, wx as f64 + (*x as f64 + 0.5) / 256.0);
+                        let d = distance_nm(p, q);
+                        if d <= within_nm && best.map_or(true, |b| d < b) {
+                            best = Some(d);
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// Near a pole the longitude window covers the whole circle.
+    fn scan_band(&self, p: Position, lat0: i32, lat1: i32, within_nm: f64) -> Option<f64> {
+        let mut best: Option<f64> = None;
+        for ((cy, cx), pts) in &self.cells {
+            if (*cy as i32) < lat0 || (*cy as i32) > lat1 {
+                continue;
+            }
+            for (x, y) in pts {
+                let d = distance_nm(p, Position::new(*cy as f64 + (*y as f64 + 0.5) / 256.0, *cx as f64 + (*x as f64 + 0.5) / 256.0));
+                if d <= within_nm && best.map_or(true, |b| d < b) {
+                    best = Some(d);
+                }
+            }
+        }
+        best
+    }
+
+    /// true when the great-circle leg from `a` to `b` keeps at least
+    /// `margin_nm` from every coast point. The leg is walked in steps of half
+    /// the margin (never more than 3 nm).
+    pub fn clear(&self, a: Position, b: Position, margin_nm: f64) -> bool {
+        let d = distance_nm(a, b);
+        let step = (margin_nm / 2.0).clamp(0.5, 3.0);
+        let n = (d / step).ceil().max(1.0) as usize;
+        // a little extra so that a coast point between two steps is still seen
+        let reach = (margin_nm * margin_nm + (step / 2.0) * (step / 2.0)).sqrt();
+        (0..=n).all(|k| self.nearest_nm(along(a, b, k as f64 / n as f64), reach).is_none())
+    }
+}
+
+/// The point a fraction `f` of the way along the great circle from `a` to `b`.
+pub fn along(a: Position, b: Position, f: f64) -> Position {
+    let d = distance_nm(a, b) / NM_PER_RAD;
+    if d < 1e-12 {
+        return a;
+    }
+    let (p1, l1, p2, l2) = (a.lat.to_radians(), a.lon.to_radians(), b.lat.to_radians(), b.lon.to_radians());
+    let (x, y) = (((1.0 - f) * d).sin() / d.sin(), (f * d).sin() / d.sin());
+    let (cx, cy, cz) = (x * p1.cos() * l1.cos() + y * p2.cos() * l2.cos(), x * p1.cos() * l1.sin() + y * p2.cos() * l2.sin(), x * p1.sin() + y * p2.sin());
+    Position::new(cz.atan2((cx * cx + cy * cy).sqrt()).to_degrees(), cy.atan2(cx).to_degrees())
+}
+
+/// A port of the NGA World Port Index (Pub. 150, public domain).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Port {
+    pub name: String,
+    pub alternate: String,
+    pub country: String,
+    /// UN/LOCODE without the space ("NLRTM"), empty when the index gives none.
+    pub locode: String,
+    pub position: Position,
+}
+
+/// The port list.
+pub struct Ports {
+    ports: Vec<Port>,
+}
+
+impl Ports {
+    /// The World Port Index compiled into the library (3,807 ports, 178 KB).
+    #[cfg(feature = "bundled-ports")]
+    pub fn bundled() -> Self {
+        Self::from_tsv(include_str!("../data/ports.tsv"))
+    }
+
+    /// Reads tab-separated lines: name, alternate name, country, locode, latitude, longitude. A header line is skipped.
+    pub fn from_tsv(text: &str) -> Self {
+        let ports = text
+            .lines()
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                let (lat, lon) = (f.get(4)?.parse().ok()?, f.get(5)?.parse().ok()?);
+                Some(Port { name: f[0].into(), alternate: f[1].into(), country: f[2].into(), locode: f[3].into(), position: Position::new(lat, lon) })
+            })
+            .collect();
+        Self { ports }
+    }
+
+    pub fn len(&self) -> usize {
+        self.ports.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.ports.is_empty()
+    }
+
+    /// Ports matching what was typed, best first: an exact UN/LOCODE, then
+    /// names that start with the text, then names, alternate names or
+    /// countries that contain it. Every word typed must be found
+    /// ("lagos nigeria"). Case is ignored.
+    pub fn find(&self, query: &str) -> Vec<&Port> {
+        let q = query.trim().to_lowercase();
+        let words: Vec<&str> = q.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()).collect();
+        if words.is_empty() {
+            return vec![];
+        }
+        let code = q.replace(' ', "");
+        let mut hits: Vec<(u8, &Port)> = self
+            .ports
+            .iter()
+            .filter_map(|p| {
+                let (name, alt, country) = (p.name.to_lowercase(), p.alternate.to_lowercase(), p.country.to_lowercase());
+                if !p.locode.is_empty() && p.locode.to_lowercase() == code {
+                    return Some((0, p));
+                }
+                let all = format!("{name} {alt} {country}");
+                if !words.iter().all(|w| all.contains(w)) {
+                    return None;
+                }
+                Some((if name == q { 1 } else if name.starts_with(words[0]) { 2 } else if alt.starts_with(words[0]) { 3 } else { 4 }, p))
+            })
+            .collect();
+        hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
+        hits.into_iter().map(|(_, p)| p).collect()
+    }
 }
 
 /// Length of a track through these points, nautical miles.
