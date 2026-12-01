@@ -1,6 +1,6 @@
 [package]
 name = "seafarer-route"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.74"
 description = "Sea route finder: shortest route between two positions along a network of shipping lanes, with canals and straits you can avoid. Planning distances, not for navigation."
