@@ -1,0 +1,20 @@
+[package]
+name = "seafarer-route"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+description = "Sea route finder: shortest route between two positions along a network of shipping lanes, with canals and straits you can avoid. Planning distances, not for navigation."
+license = "MIT OR Apache-2.0"
+authors = ["John Winsome Munar"]
+repository = "https://github.com/Trozovka/seafarer-route"
+readme = "README.md"
+keywords = ["maritime", "routing", "sea", "distance", "ports"]
+categories = ["science::geo", "algorithms"]
+exclude = ["data-src/*"]
+
+[features]
+default = ["bundled-network"]
+# Compiles the 20 km Eurostat MARNET network into the library (580 KB, EUPL-1.2, see data/README.md).
+bundled-network = []
+
+[dependencies]
