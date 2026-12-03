@@ -2,7 +2,7 @@
 
 Sea route finder. Give it two ports (or two positions) and it returns a route along the shipping lanes, as waypoints, with the distance in nautical miles. Open-sea legs are straightened, keeping a set distance off the coast. It can avoid Suez, Panama and other canals and straits, so you can compare "via Suez" with "via the Cape". Written in Rust, no dependencies.
 
-By John Winsome Munar, Master Mariner. The code is free and open source (MIT or Apache 2.0, your choice). The data inside it comes from other sources and keeps their terms: the lane network from Eurostat (EUPL-1.2), the coastline from Natural Earth and the port list from the NGA World Port Index (both public domain). See `data/README.md`.
+By John Winsome Munar, Master Mariner ([captainmunar.com](https://captainmunar.com) · [GitHub](https://github.com/Trozovka)). The code is free and open source (MIT or Apache 2.0, your choice). The data inside it comes from other sources and keeps their terms: the lane network from Eurostat (EUPL-1.2), the coastline from Natural Earth and the port list from the NGA World Port Index (both public domain). See `data/README.md`.
 
 **Planning distances only. Not for navigation.**
 
